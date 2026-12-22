@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>3D 参数化胡桃木书架 · Calibre 阅读账本</title>
+<style>/*__STYLE__*/</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">📚 3D 参数化书架</div>
+  <div class="hint-pill" id="statusHint">__STATUS_HINT__</div>
+  <div class="actions">
+    <div class="seg" id="layoutSeg" title="根据书量动态扩展书架">
+      <button class="seg-btn active" data-mode="auto">自动扩展</button>
+      <button class="seg-btn" data-mode="wide">横向加列</button>
+      <button class="seg-btn" data-mode="tall">纵向加层</button>
+    </div>
+    <button class="btn" id="btnSpread">展示封面</button>
+    <button class="btn" id="btnShelf">全部回架</button>
+    <button class="btn" id="btnResetCam">重置视角</button>
+    <button class="btn primary" id="btnToggleRank">排行榜</button>
+  </div>
+</header>
+
+<div class="stage" id="stage">
+  <canvas id="shelfCanvas"></canvas>
+  <div class="hud-bottom">
+    <span id="shelfDimBadge"></span>
+    <span>滚轮：上下浏览 · Shift+滚轮：左右浏览 · 拖拽空白处平移 · 单击抽书/翻面 · 双击看拆解详情</span>
+  </div>
+</div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="side-head">
+    <div class="side-title">
+      <span>🏆 阅读时长排行榜</span>
+      <span id="statCount" class="stat-count"></span>
+    </div>
+    <div class="filter-pills">
+      <button class="pill active" data-filter="all">全部</button>
+      <button class="pill" data-filter="done">已完结</button>
+      <button class="pill" data-filter="todo">未完结</button>
+    </div>
+  </div>
+  <div class="rank-list" id="rankList"></div>
+</aside>
+
+<div class="modal-mask" id="modalMask">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <div class="modal-title" id="mTitle"></div>
+        <div class="modal-meta" id="mMeta"></div>
+      </div>
+      <button class="btn" id="mClose">关闭</button>
+    </div>
+    <div class="decomp-grid">
+      <figure><img id="mBackImg" alt="封底" /><figcaption>back.png（封底）</figcaption></figure>
+      <figure class="spine-fig"><img id="mSpineImg" alt="书脊" /><figcaption>spine.png</figcaption></figure>
+      <figure><img id="mFrontImg" alt="封面" /><figcaption>front.png（封面）</figcaption></figure>
+    </div>
+    <div class="modal-notes" id="mNotes"></div>
+    <div class="modal-extra" id="mExtra"></div>
+    <div class="modal-btns">
+      <button class="btn" id="mToggleDone">切换完结状态</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const SHELF_PARAMS = __SHELF_PARAMS_JSON__;
+const RAW_BOOKS = __BOOKS_JSON__;
+</script>
+<script>/*__THREE_JS__*/</script>
+<script>/*__SCRIPT__*/</script>
+</body>
+</html>

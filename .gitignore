@@ -1,0 +1,22 @@
+# 隐私与运行数据（严禁打包/上传/提交）
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+config.json
+bookshelf_3d.html
+reading_report_*.md
+reading_log_*.csv
+*.csv
+data/
+exports/
+private/
+__pycache__/
+dist/
+build/
+*.zip
+book_assets/
+*.blend
+*.blend1
+*.glb

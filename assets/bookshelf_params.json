@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "source": "blender_5.0.1_walnut_shelf",
+  "units": "meters",
+  "geometry": {
+    "cell_width": 0.148,
+    "row_height": 0.30,
+    "plank_thickness": 0.028,
+    "side_thickness": 0.028,
+    "back_thickness": 0.018,
+    "shelf_depth": 0.28,
+    "crown_height": 0.024,
+    "crown_overhang_x": 0.02,
+    "crown_overhang_y": 0.012,
+    "brass_lip_height": 0.008,
+    "brass_lip_depth": 0.006,
+    "padding_x": 0.04,
+    "bevel": 0.003
+  },
+  "layout": {
+    "min_cols": 8,
+    "max_cols": 16,
+    "min_rows": 2,
+    "book_gap": 0.012,
+    "default_book_height": 0.242,
+    "default_book_depth": 0.172,
+    "default_book_thickness": 0.036
+  },
+  "materials": {
+    "wood_base": "#6F4E37",
+    "wood_dark": "#4B3221",
+    "wood_light": "#8A6548",
+    "wood_roughness": 0.48,
+    "back_base": "#4A3525",
+    "back_roughness": 0.65,
+    "brass_color": "#C2943D",
+    "brass_metalness": 0.88,
+    "brass_roughness": 0.28,
+    "pages_color": "#E8E0CC"
+  },
+  "lighting": {
+    "background": "#10141A",
+    "ambient_color": "#C8D8F0",
+    "ambient_intensity": 0.48,
+    "key_color": "#FFF0D9",
+    "key_intensity": 1.65,
+    "fill_color": "#C7DCFF",
+    "fill_intensity": 0.72,
+    "rim_color": "#FFF2E0",
+    "rim_intensity": 0.55
+  }
+}
