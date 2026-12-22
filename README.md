@@ -6,13 +6,13 @@
 
 本项目**不打包成独立 EXE**，直接基于本机 Python + PyQt6 运行，采用外部“启动器套壳 + 只读元数据读取”方式工作：
 
-1. **打开阅读账本**：双击 `打开阅读账本.bat` 或桌面快捷方式 `Calibre 阅读账本.lnk`（无参数运行 `launcher.py`），打开主窗口并自动加载 `features/` 下的玩法模块。
-2. **计时阅读**：在 Windows 中右键电子书 → 打开方式 → **Calibre 计时阅读**（带文件路径参数运行 `launcher.py`），或从主窗口点击「打开电子书并计时」。程序会：
+1. **打开阅读账本**：双击 `打开阅读账本.bat`（或运行 `python launcher.py`），打开主窗口并自动加载 `features/` 下的玩法模块。
+2. **计时阅读**：从主窗口点击「打开电子书并计时」（或通过命令行带文件路径参数运行 `launcher.py`）。程序会：
    - 优先以 **SQLite 严格只读模式**（`mode=ro` + `PRAGMA query_only = ON`）查询 Calibre 书库的 `metadata.db`，读取准确的书名、作者和标签；未命中时自动回退到 `.epub` 内部 OPF 元数据或文件名；
    - 剥离当前 Python / PyQt6 环境变量（防止与 Calibre 自带 Qt 冲突），通过命令行静默拉起原版 `ebook-viewer.exe`；
    - 在后台每 1 秒轮询阅读器进程状态，关闭阅读器（或达到单次计时上限）后，将本次时长写入**独立外部数据库**。
 
-> **关于 Calibre 安全（只读原则）**：程序绝不会向 Calibre 的 `metadata.db` 写入、修改或加写锁，只会在你自己的独立目录（默认 `%APPDATA%\CalibreReadingTracker\`）维护 `reading_tracker.sqlite` 和 `config.json`。
+> **关于 Calibre 安全（只读原则）**：程序绝不会向 Calibre 的 `metadata.db` 写入、修改或加写锁，只会在你自己的独立目录（默认 `%APPDATA%\CalibreReadingTracker\`）维护 `reading_tracker.sqlite`、`config.json` 与封面贴图缓存 `book_assets/`。
 
 ## 兼容范围
 
@@ -25,26 +25,25 @@
 
 环境要求：Python 3.10+。
 
-1. 双击 **`安装到打开方式和桌面.bat`**（自动执行 `pip install -r requirements.txt`、在当前用户注册表 `HKCU` 添加右键“打开方式”、并创建桌面快捷方式，**无需管理员权限**）。
-2. 双击桌面 **Calibre 阅读账本**（或目录内的 `打开阅读账本.bat`）。
+1. 在项目目录执行 `pip install -r requirements.txt` 安装依赖（`PyQt6`、`Pillow`、`numpy`）。
+2. 双击目录内的 **`打开阅读账本.bat`**（或命令行运行 `python launcher.py`）启动主窗口。
 3. 进入「设置与系统集成」，确认：
    - **Calibre 阅读器路径**（`ebook-viewer.exe`）
    - **Calibre 书库目录（只读）**（可选，包含 `metadata.db` 的目录）
    - **独立隐私数据目录**（默认 `%APPDATA%\CalibreReadingTracker\`）
-4. 之后右键任意电子书 → 打开方式 → **Calibre 计时阅读** 即可自动计时。
-
-> 提示：桌面快捷方式与右键菜单指向当前源码目录，请勿随意移动或删除该文件夹；移动后重新运行一次 `安装到打开方式和桌面.bat` 即可。
+4. 在主窗口点击「打开电子书并计时」选择电子书即可自动计时。
 
 ## 目录结构
 
 ```text
 CalibreReadingTracker/
 ├── launcher.py                 # 无状态启动总入口（Python 直接运行）
-├── requirements.txt            # 依赖清单（PyQt6）
-├── assets/                     # 应用图标
+├── requirements.txt            # 依赖清单（PyQt6 / Pillow / numpy）
+├── assets/                     # 应用图标与 3D 书架参数（bookshelf_params.json）
 ├── core/                       # 底层单职责小模块
 │   ├── config.py               # 外部配置与路径探测
 │   ├── calibre_reader.py       # Calibre metadata.db 严格只读读取
+│   ├── book_assets.py          # 只读封面与元数据提取、三面贴图生成与缓存
 │   ├── models.py               # 数据结构与格式化
 │   ├── store.py                # 独立 SQLite 阅读记录存储
 │   ├── exporter.py             # Markdown / CSV 报告导出
@@ -60,26 +59,21 @@ CalibreReadingTracker/
 ├── features/                   # 可插拔玩法目录（删掉或加 _ 前缀即可关闭）
 │   ├── ledger_tab.py           # 日历热力图与可编辑阅读账本
 │   ├── ranking_tab.py          # 排行榜与完结状态切换
-│   └── bookshelf_3d/           # 3D 互动书架（HTML / CSS / JS / builder）
+│   └── bookshelf_3d/           # 3D 互动书架（HTML / CSS / JS / builder / vendor/three.min.js）
 ├── tools/
-│   ├── pack_code_only.py       # 打包纯源码（自动剔除隐私数据）
 │   └── uninstall_cli.py        # 交互式完整卸载入口
-├── 安装到打开方式和桌面.bat
-├── 打开阅读账本.bat
-├── 卸载右键入口.bat
-├── 完全卸载.bat
-└── 打包纯源码_不含隐私.bat
+└── 打开阅读账本.bat
 ```
 
 ## 隐私与源码分离
 
 - 源码目录**绝不保存**你的真实书库、阅读数据库、个人备注或配置。
-- 需要备份或分享代码前，可双击 `打包纯源码_不含隐私.bat`，自动过滤 `.sqlite / .db / config.json / bookshelf_3d.html / .csv / .zip` 等一切私人或临时文件。
+- 仓库通过 `.gitignore` 严格忽略 `.sqlite / .db / config.json / bookshelf_3d.html / book_assets/ / .csv / .zip` 等私人或临时文件，日常可直接复制或通过 Git 同步代码。
 
 ## 卸载方式
 
-- **仅移除右键入口**：双击 `卸载右键入口.bat`。
-- **完整卸载**：双击 `完全卸载.bat`（移除右键入口与桌面快捷方式，并可自选是否删除外部阅读数据目录；默认保留）。
+- **直接删除**：删除项目文件夹即可。
+- **清理阅读数据（可选）**：如需一并删除历史记录、配置与封面缓存，手动删除 `%APPDATA%\CalibreReadingTracker\`。
 
 ## Roadmap
 
