@@ -18,19 +18,27 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
 )
 
-from core.calibre_reader import detect_calibre_library, lookup_book_meta_readonly
+from core.calibre_reader import (
+    LibraryBookItem,
+    detect_calibre_library,
+    list_library_books_with_diagnostics,
+    validate_calibre_library,
+)
 from core.config import ConfigStore, detect_ebook_viewer
 from core.models import FORMAT_OPTIONS, STATUS_OPTIONS, SessionRecord
-from core.watcher import extract_book_meta
+from core.watcher import extract_book_meta_with_diagnostics
 from core.win_register import create_desktop_shortcut, register_open_with, unregister_open_with
 
 
@@ -129,14 +137,17 @@ class SessionEditDialog(QDialog):
         if not path:
             return
         self.path_edit.setText(path)
-        title, author, fmt = extract_book_meta(Path(path), calibre_library_dir=self.calibre_library_dir)
-        ro_meta = lookup_book_meta_readonly(Path(path), library_dir=self.calibre_library_dir)
+        title, author, fmt, meta_res = extract_book_meta_with_diagnostics(
+            Path(path), calibre_library_dir=self.calibre_library_dir
+        )
         if not self.title_edit.text().strip():
             self.title_edit.setText(title)
         if not self.author_edit.text().strip() and author:
             self.author_edit.setText(author)
-        if ro_meta is not None and not self.tags_edit.text().strip() and ro_meta[2]:
-            self.tags_edit.setText(ro_meta[2])
+        if meta_res.is_hit and not self.tags_edit.text().strip() and meta_res.tags:
+            self.tags_edit.setText(meta_res.tags)
+        elif meta_res.status == "library_error":
+            QMessageBox.warning(self, "书库只读诊断", meta_res.diagnostic)
         if fmt:
             self.fmt_combo.setCurrentText(fmt)
 
@@ -264,8 +275,9 @@ class SettingsDialog(QDialog):
     def _pick_library(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "选择包含 metadata.db 的 Calibre 书库目录", self.lib_edit.text())
         if d:
-            if not (Path(d) / "metadata.db").is_file():
-                QMessageBox.warning(self, "提示", "该目录下未找到 metadata.db，请确认是否选对了书库根目录。")
+            ok, _, msg = validate_calibre_library(d)
+            if not ok:
+                QMessageBox.warning(self, "书库校验提示", msg)
             self.lib_edit.setText(d)
 
     def _detect_library(self) -> None:
@@ -302,10 +314,178 @@ class SettingsDialog(QDialog):
             QMessageBox.critical(self, "失败", traceback.format_exc())
 
     def _save(self) -> None:
+        lib_raw = self.lib_edit.text().strip()
+        if lib_raw:
+            ok, msg = self.cfg.set_calibre_library_dir(lib_raw)
+            if not ok:
+                QMessageBox.warning(self, "书库校验未通过", msg)
+                return
+        else:
+            self.cfg.set("calibre_library_dir", "")
         self.cfg.set("viewer_path", self.viewer_edit.text().strip())
-        self.cfg.set("calibre_library_dir", self.lib_edit.text().strip())
         self.cfg.set("data_dir", self.dir_edit.text().strip())
         self.cfg.set("max_session_minutes", int(self.max_spin.value()))
         self.cfg.set("min_save_seconds", int(self.min_spin.value()))
         self.cfg.save()
+        self.accept()
+
+
+class LibraryBrowserDialog(QDialog):
+    """只读浏览并自由切换 Calibre 书库，选中库内书籍格式后直接拉起阅读并计时。"""
+
+    def __init__(self, cfg: ConfigStore, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.items: list[LibraryBookItem] = []
+        self.selected_item: Optional[LibraryBookItem] = None
+        self.selected_format: str = ""
+        self.selected_path: Optional[Path] = None
+
+        self.setWindowTitle("Calibre 书库选书（严格只读）")
+        self.resize(860, 560)
+        self._build_ui()
+        self._reload_books()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("当前书库："))
+        self.lib_path_edit = QLineEdit(self.cfg.resolve_calibre_library_dir())
+        self.lib_path_edit.setReadOnly(True)
+        self.lib_path_edit.setPlaceholderText("尚未选择 Calibre 书库目录")
+        btn_choose = QPushButton("选择/切换书库...")
+        btn_choose.clicked.connect(self._choose_library)
+        btn_refresh = QPushButton("刷新")
+        btn_refresh.clicked.connect(self._reload_books)
+        top.addWidget(self.lib_path_edit, 1)
+        top.addWidget(btn_choose)
+        top.addWidget(btn_refresh)
+        layout.addLayout(top)
+
+        self.diag_label = QLabel("")
+        self.diag_label.setWordWrap(True)
+        self.diag_label.setStyleSheet("padding: 4px 8px; border-radius: 4px; background: #F3F4F6; color: #374151;")
+        layout.addWidget(self.diag_label)
+
+        search_row = QHBoxLayout()
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("搜索书名 / 作者 / 标签 / 路径...")
+        self.search_edit.textChanged.connect(self._reload_books)
+        search_row.addWidget(self.search_edit, 1)
+        layout.addLayout(search_row)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["书名", "作者", "标签", "可用格式"])
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self._accept_selected())
+        layout.addWidget(self.table, 1)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(QLabel("启动格式："))
+        self.fmt_combo = QComboBox()
+        self.fmt_combo.setMinimumWidth(120)
+        bottom.addWidget(self.fmt_combo)
+        bottom.addStretch()
+        self.btn_open = QPushButton("启动阅读并计时")
+        self.btn_open.setStyleSheet("background-color: #2D6A4F; color: white; font-weight: bold; padding: 6px 14px;")
+        self.btn_open.setEnabled(False)
+        self.btn_open.clicked.connect(self._accept_selected)
+        btn_cancel = QPushButton("关闭")
+        btn_cancel.clicked.connect(self.reject)
+        bottom.addWidget(self.btn_open)
+        bottom.addWidget(btn_cancel)
+        layout.addLayout(bottom)
+
+    def _choose_library(self) -> None:
+        current = self.lib_path_edit.text().strip()
+        chosen = QFileDialog.getExistingDirectory(self, "选择包含 metadata.db 的 Calibre 书库目录", current)
+        if not chosen:
+            return
+        ok, msg = self.cfg.set_calibre_library_dir(chosen)
+        if not ok:
+            QMessageBox.warning(self, "无法切换书库", msg)
+            self._set_diag("error", msg)
+            return
+        self.lib_path_edit.setText(self.cfg.resolve_calibre_library_dir())
+        self._reload_books()
+
+    def _set_diag(self, level: str, text: str) -> None:
+        styles = {
+            "ok": "padding: 4px 8px; border-radius: 4px; background: #ECFDF5; color: #065F46;",
+            "warn": "padding: 4px 8px; border-radius: 4px; background: #FFFBEB; color: #92400E;",
+            "error": "padding: 4px 8px; border-radius: 4px; background: #FEF2F2; color: #991B1B;",
+        }
+        self.diag_label.setStyleSheet(styles.get(level, styles["warn"]))
+        self.diag_label.setText(text)
+
+    def _reload_books(self) -> None:
+        lib_dir = self.lib_path_edit.text().strip() or self.cfg.resolve_calibre_library_dir()
+        if not lib_dir:
+            self.items = []
+            self.table.setRowCount(0)
+            self._set_diag("warn", "尚未配置 Calibre 书库目录，请点击右上角「选择/切换书库...」。")
+            self._on_selection_changed()
+            return
+
+        items, status, diag = list_library_books_with_diagnostics(
+            lib_dir, limit=500, keyword=self.search_edit.text().strip()
+        )
+        self.items = items
+        self.table.setRowCount(len(items))
+        for row_idx, item in enumerate(items):
+            fmts_text = ", ".join(f for f, _ in item.formats) if item.formats else "无可用文件"
+            self.table.setItem(row_idx, 0, QTableWidgetItem(item.title))
+            self.table.setItem(row_idx, 1, QTableWidgetItem(item.author))
+            self.table.setItem(row_idx, 2, QTableWidgetItem(item.tags))
+            self.table.setItem(row_idx, 3, QTableWidgetItem(fmts_text))
+
+        if status == "ok":
+            self._set_diag("ok", diag)
+        elif status == "missing_db":
+            self._set_diag("warn", diag)
+        else:
+            self._set_diag("error", diag)
+        self._on_selection_changed()
+
+    def _current_item(self) -> Optional[LibraryBookItem]:
+        row = self.table.currentRow()
+        if 0 <= row < len(self.items):
+            return self.items[row]
+        return None
+
+    def _on_selection_changed(self) -> None:
+        self.fmt_combo.clear()
+        item = self._current_item()
+        if item is None or not item.formats:
+            self.btn_open.setEnabled(False)
+            return
+        for fmt, path in item.formats:
+            self.fmt_combo.addItem(fmt, str(path))
+        self.btn_open.setEnabled(True)
+
+    def _accept_selected(self) -> None:
+        item = self._current_item()
+        if item is None:
+            return
+        if not item.formats:
+            QMessageBox.information(self, "无可用文件", f"《{item.title}》在书库目录下未找到可打开的电子书文件。")
+            return
+        raw_path = self.fmt_combo.currentData()
+        if not raw_path:
+            return
+        target = Path(str(raw_path))
+        if not target.is_file():
+            QMessageBox.warning(self, "文件不存在", f"未找到格式文件：\n{target}")
+            return
+        self.selected_item = item
+        self.selected_format = self.fmt_combo.currentText()
+        self.selected_path = target
         self.accept()

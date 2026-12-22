@@ -7,10 +7,14 @@
 本项目**不打包成独立 EXE**，直接基于本机 Python + PyQt6 运行，采用外部“启动器套壳 + 只读元数据读取”方式工作：
 
 1. **打开阅读账本**：双击 `打开阅读账本.bat`（或运行 `python launcher.py`），打开主窗口并自动加载 `features/` 下的玩法模块。
-2. **计时阅读**：从主窗口点击「打开电子书并计时」（或通过命令行带文件路径参数运行 `launcher.py`）。程序会：
-   - 优先以 **SQLite 严格只读模式**（`mode=ro` + `PRAGMA query_only = ON`）查询 Calibre 书库的 `metadata.db`，读取准确的书名、作者和标签；未命中时自动回退到 `.epub` 内部 OPF 元数据或文件名；
+2. **计时阅读**：支持两种闭环入口：
+   - **书库选书（推荐）**：点击主窗口「书库选书」，自由选择或切换 Calibre 书库目录（自动只读校验 `metadata.db`），直接浏览并搜索书目、选择格式后拉起 `ebook-viewer.exe` 阅读（不复制原书、不写入原书库）。
+   - **直接打开文件**：点击主窗口「打开电子书并计时」（或通过命令行带文件路径参数运行 `launcher.py`）。
+   程序会：
+   - 优先以 **SQLite 严格只读模式**（`mode=ro` + `PRAGMA query_only = ON`）查询 Calibre 书库的 `metadata.db`，读取准确的书名、作者、标签与书籍标识；
+   - 对 Windows 路径进行大小写与分隔符归一化，并明确区分三种诊断状态：**库内命中 (`library_hit`)**、**库外安全回退 (`outside_library`)**、**库损坏/不可读 (`library_error`)**，未命中时自动回退到 `.epub` 内部 OPF 元数据或文件名；
    - 剥离当前 Python / PyQt6 环境变量（防止与 Calibre 自带 Qt 冲突），通过命令行静默拉起原版 `ebook-viewer.exe`；
-   - 在后台每 1 秒轮询阅读器进程状态，关闭阅读器（或达到单次计时上限）后，将本次时长写入**独立外部数据库**。
+   - 对同一本书进行重复拉起去重；在启动、运行（每 30 秒心跳）与退出时实时维护 `SessionRecord`（含起止时间、时长、书库归属与书籍标识），关闭阅读器或达到单次上限后落库，低于最短阈值的临时记录自动清理。
 
 > **关于 Calibre 安全（只读原则）**：程序绝不会向 Calibre 的 `metadata.db` 写入、修改或加写锁，只会在你自己的独立目录（默认 `%APPDATA%\CalibreReadingTracker\`）维护 `reading_tracker.sqlite`、`config.json` 与封面贴图缓存 `book_assets/`。
 
@@ -31,7 +35,18 @@
    - **Calibre 阅读器路径**（`ebook-viewer.exe`）
    - **Calibre 书库目录（只读）**（可选，包含 `metadata.db` 的目录）
    - **独立隐私数据目录**（默认 `%APPDATA%\CalibreReadingTracker\`）
-4. 在主窗口点击「打开电子书并计时」选择电子书即可自动计时。
+4. 推荐点击主窗口 **「书库选书」** → **「选择/切换书库...」** 定位你的 Calibre 书库目录，校验通过后双击书目或点击「启动阅读并计时」即可自动记账；也可点击「打开电子书并计时」选择任意库外电子书。
+5. （可选）环境变量支持：`CALIBRE_TRACKER_DATA_DIR` 指定独立数据目录，`CALIBRE_LIBRARY_DIR` 指定默认 Calibre 书库目录。
+
+## 验证命令
+
+```powershell
+# 语法编译检查
+python -m py_compile launcher.py core\*.py ui\*.py
+
+# 只读书库列表 / 库内命中 / 库外回退 / 损坏库诊断冒烟检查
+python -c "from core.calibre_reader import validate_calibre_library, list_library_books_with_diagnostics, lookup_book_meta_with_diagnostics; print('reader module OK')"
+```
 
 ## 目录结构
 

@@ -37,15 +37,25 @@ class ReadingStore:
                     status TEXT NOT NULL DEFAULT '在读',
                     tags TEXT DEFAULT '',
                     notes TEXT DEFAULT '',
-                    record_mode TEXT NOT NULL DEFAULT 'manual'
+                    record_mode TEXT NOT NULL DEFAULT 'manual',
+                    library_dir TEXT DEFAULT '',
+                    calibre_book_id TEXT DEFAULT ''
                 )
                 """
             )
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(reading_sessions)").fetchall()
+            }
+            if "library_dir" not in existing_cols:
+                conn.execute("ALTER TABLE reading_sessions ADD COLUMN library_dir TEXT DEFAULT ''")
+            if "calibre_book_id" not in existing_cols:
+                conn.execute("ALTER TABLE reading_sessions ADD COLUMN calibre_book_id TEXT DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_start_ts ON reading_sessions(start_ts)")
             conn.commit()
 
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> SessionRecord:
+        keys = set(row.keys())
         return SessionRecord(
             id=int(row["id"]),
             book_path=row["book_path"] or "",
@@ -59,6 +69,8 @@ class ReadingStore:
             tags=row["tags"] or "",
             notes=row["notes"] or "",
             record_mode=row["record_mode"] or "manual",
+            library_dir=(row["library_dir"] or "") if "library_dir" in keys else "",
+            calibre_book_id=(row["calibre_book_id"] or "") if "calibre_book_id" in keys else "",
         )
 
     def save_session(self, rec: SessionRecord) -> int:
@@ -67,8 +79,9 @@ class ReadingStore:
                 """
                 INSERT INTO reading_sessions (
                     book_path, title, author, source_format,
-                    start_ts, end_ts, duration_sec, status, tags, notes, record_mode
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    start_ts, end_ts, duration_sec, status, tags, notes, record_mode,
+                    library_dir, calibre_book_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.book_path.strip(),
@@ -82,6 +95,8 @@ class ReadingStore:
                     rec.tags.strip(),
                     rec.notes.strip(),
                     rec.record_mode.strip() or "manual",
+                    rec.library_dir.strip(),
+                    str(rec.calibre_book_id or "").strip(),
                 ),
             )
             conn.commit()
@@ -96,7 +111,8 @@ class ReadingStore:
                 UPDATE reading_sessions
                 SET book_path = ?, title = ?, author = ?, source_format = ?,
                     start_ts = ?, end_ts = ?, duration_sec = ?,
-                    status = ?, tags = ?, notes = ?, record_mode = ?
+                    status = ?, tags = ?, notes = ?, record_mode = ?,
+                    library_dir = ?, calibre_book_id = ?
                 WHERE id = ?
                 """,
                 (
@@ -111,6 +127,8 @@ class ReadingStore:
                     rec.tags.strip(),
                     rec.notes.strip(),
                     rec.record_mode.strip() or "manual",
+                    rec.library_dir.strip(),
+                    str(rec.calibre_book_id or "").strip(),
                     int(rec.id),
                 ),
             )
@@ -182,6 +200,8 @@ class ReadingStore:
                     "last_date": r.date_str,
                     "tags": r.tags.strip(),
                     "notes": r.notes.strip(),
+                    "library_dir": r.library_dir.strip(),
+                    "calibre_book_id": str(r.calibre_book_id or "").strip(),
                 }
             b = books[key]
             b["sessions"] += 1
@@ -192,6 +212,10 @@ class ReadingStore:
                 b["book_path"] = r.book_path.strip()
             if not b["format"] and r.source_format:
                 b["format"] = r.source_format.strip()
+            if not b["library_dir"] and r.library_dir:
+                b["library_dir"] = r.library_dir.strip()
+            if not b["calibre_book_id"] and r.calibre_book_id:
+                b["calibre_book_id"] = str(r.calibre_book_id or "").strip()
             if r.start_ts >= b["last_ts"]:
                 b["last_ts"] = r.start_ts
                 b["last_date"] = r.date_str

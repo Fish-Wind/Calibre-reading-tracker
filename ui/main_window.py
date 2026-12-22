@@ -5,10 +5,11 @@ ui/main_window.py — 轻量化主窗口外壳（插件容器）。
 
 from __future__ import annotations
 
+import os
 import traceback
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
@@ -28,9 +29,9 @@ from core.exporter import export_csv, export_markdown
 from core.feature_loader import load_features
 from core.models import SessionRecord, format_duration
 from core.store import ReadingStore
-from core.watcher import extract_book_meta
+from core.watcher import extract_book_meta_with_diagnostics
 from ui.calendar_widget import StatCard
-from ui.dialogs import SessionEditDialog, SettingsDialog
+from ui.dialogs import LibraryBrowserDialog, SessionEditDialog, SettingsDialog
 from ui.worker import ViewerTrackWorker
 
 
@@ -44,6 +45,7 @@ class TrackerMainWindow(QMainWindow):
         self.app_dir = app_dir
         self.icon_path = icon_path
         self._workers: List[ViewerTrackWorker] = []
+        self._active_sessions: Dict[str, int] = {}
         self._refresh_hooks: List[Callable[[], None]] = []
 
         self.setWindowTitle(f"Calibre 计时阅读 v{APP_VERSION} · 模块化阅读平台")
@@ -90,10 +92,14 @@ class TrackerMainWindow(QMainWindow):
         btn_read.setStyleSheet("background-color: #2D6A4F; color: white; font-weight: bold; padding: 6px 12px;")
         btn_read.clicked.connect(self.open_book_and_track)
 
+        btn_library = QPushButton("书库选书")
+        btn_library.clicked.connect(self.open_library_browser)
+
         btn_add = QPushButton("+ 新增补录")
         btn_add.clicked.connect(self.add_manual_record)
 
         self.toolbar_row.addWidget(btn_read)
+        self.toolbar_row.addWidget(btn_library)
         self.toolbar_row.addWidget(btn_add)
 
         self.feature_btn_row = QHBoxLayout()
@@ -158,8 +164,50 @@ class TrackerMainWindow(QMainWindow):
         if path:
             self.start_viewer_worker(Path(path))
 
+    def open_library_browser(self) -> None:
+        dlg = LibraryBrowserDialog(self.cfg, parent=self)
+        if dlg.exec() == LibraryBrowserDialog.DialogCode.Accepted and dlg.selected_item and dlg.selected_path:
+            item = dlg.selected_item
+            self.start_viewer_worker(
+                book_path=dlg.selected_path,
+                title=item.title,
+                author=item.author,
+                status="在读",
+                library_dir_override=item.library_dir,
+                calibre_book_id=str(item.book_id),
+            )
+
+    @staticmethod
+    def _session_key(book_path: Path) -> str:
+        return os.path.normcase(os.path.normpath(str(Path(book_path).expanduser().resolve())))
+
+    def _set_banner(self, text: str, level: str = "ok") -> None:
+        styles = {
+            "ok": (
+                "background-color: #ECFDF5; color: #065F46; border: 1px solid #A7F3D0; "
+                "border-radius: 6px; padding: 6px 10px; font-weight: bold;"
+            ),
+            "warn": (
+                "background-color: #FFFBEB; color: #92400E; border: 1px solid #FDE68A; "
+                "border-radius: 6px; padding: 6px 10px; font-weight: bold;"
+            ),
+            "error": (
+                "background-color: #FEF2F2; color: #991B1B; border: 1px solid #FECACA; "
+                "border-radius: 6px; padding: 6px 10px; font-weight: bold;"
+            ),
+        }
+        self.status_banner.setStyleSheet(styles.get(level, styles["ok"]))
+        self.status_banner.setText(text)
+        self.status_banner.setVisible(True)
+
     def start_viewer_worker(
-        self, book_path: Path, title: str = "", author: str = "", status: str = "在读"
+        self,
+        book_path: Path,
+        title: str = "",
+        author: str = "",
+        status: str = "在读",
+        library_dir_override: str = "",
+        calibre_book_id: str = "",
     ) -> None:
         viewer = self.cfg.get("viewer_path", "")
         if not viewer or not Path(viewer).exists():
@@ -167,33 +215,77 @@ class TrackerMainWindow(QMainWindow):
             self.open_settings()
             return
 
-        lib_dir = str(self.cfg.get("calibre_library_dir", ""))
-        book_title = title or extract_book_meta(book_path, calibre_library_dir=lib_dir)[0]
-        self.status_banner.setText(f"正在后台计时：《{book_title}》（关闭 Calibre 阅读器后自动入账）")
-        self.status_banner.setVisible(True)
+        resolved_path = Path(book_path).expanduser().resolve()
+        skey = self._session_key(resolved_path)
+        if skey in self._active_sessions:
+            self._set_banner(f"该书籍已在后台计时中，已跳过重复拉起：{resolved_path.name}", level="warn")
+            return
+
+        lib_dir = library_dir_override.strip() or self.cfg.resolve_calibre_library_dir()
+        meta_title, _, _, meta_res = extract_book_meta_with_diagnostics(
+            resolved_path, calibre_library_dir=lib_dir
+        )
+        book_title = title or meta_title
+        banner_level = "ok"
+        banner_text = f"正在后台计时：《{book_title}》（关闭 Calibre 阅读器后自动入账）"
+        if meta_res.status == "library_error":
+            banner_level = "error"
+            banner_text += f" | 诊断：{meta_res.diagnostic}"
+        elif meta_res.status == "outside_library" and lib_dir:
+            banner_level = "warn"
+            banner_text += " | 库外安全回退"
+        self._set_banner(banner_text, level=banner_level)
 
         worker = ViewerTrackWorker(
             viewer_exe=Path(viewer),
-            book_path=book_path,
+            book_path=resolved_path,
             max_minutes=int(self.cfg.get("max_session_minutes", 240)),
             min_save_seconds=int(self.cfg.get("min_save_seconds", 10)),
             title=title,
             author=author,
             status=status,
             calibre_library_dir=lib_dir,
+            library_dir_override=library_dir_override,
+            calibre_book_id=calibre_book_id,
         )
-        worker.finished_record.connect(self._on_worker_done)
+        worker.session_started.connect(lambda rec, k=skey: self._on_session_started(k, rec))
+        worker.session_progress.connect(lambda rec, k=skey: self._on_session_progress(k, rec))
+        worker.finished_record.connect(lambda rec, err, k=skey: self._on_worker_done(k, rec, err))
+        self._active_sessions[skey] = -1  # 占位防并发重复拉起
         self._workers.append(worker)
         worker.start()
 
-    def _on_worker_done(self, rec: Optional[SessionRecord], err: str) -> None:
-        self.status_banner.setVisible(False)
+    def _on_session_started(self, skey: str, rec: SessionRecord) -> None:
+        row_id = self.store.save_session(rec)
+        self._active_sessions[skey] = row_id
+
+    def _on_session_progress(self, skey: str, rec: SessionRecord) -> None:
+        row_id = self._active_sessions.get(skey, -1)
+        if row_id > 0:
+            rec.id = row_id
+            self.store.update_session(rec)
+
+    def _on_worker_done(self, skey: str, rec: Optional[SessionRecord], err: str) -> None:
+        row_id = self._active_sessions.pop(skey, -1)
         if err:
+            if row_id > 0:
+                self.store.delete_session(row_id)
+            self._set_banner("计时出错，已中止本次会话。", level="error")
             QMessageBox.critical(self, "计时出错", err)
             return
-        if rec is not None:
+
+        self.status_banner.setVisible(False)
+        if rec is None:
+            if row_id > 0:
+                self.store.delete_session(row_id)
+            return
+
+        if row_id > 0:
+            rec.id = row_id
+            self.store.update_session(rec)
+        else:
             self.store.save_session(rec)
-            self.refresh_all()
+        self.refresh_all()
 
     def open_export_dialog(self) -> None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

@@ -7,10 +7,10 @@ import subprocess
 import time
 import zipfile
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 from xml.etree import ElementTree as ET
 
-from core.calibre_reader import lookup_book_meta_readonly
+from core.calibre_reader import MetaLookupResult, lookup_book_meta_with_diagnostics
 from core.models import SessionRecord
 
 _STRIP_ENV_KEYS = {
@@ -45,17 +45,19 @@ def build_clean_env() -> Dict[str, str]:
     return env
 
 
-def extract_book_meta(book_path: Path, calibre_library_dir: str = "") -> Tuple[str, str, str]:
-    """优先只读查询 Calibre metadata.db，未命中时回退至 EPUB OPF 或文件名。"""
+def extract_book_meta_with_diagnostics(
+    book_path: Path,
+    calibre_library_dir: str = "",
+) -> Tuple[str, str, str, MetaLookupResult]:
+    """优先只读查询 Calibre metadata.db，未命中或异常时安全回退并附带三态诊断结果。"""
     p = Path(book_path)
     ext = p.suffix.lstrip(".").upper() or "未知"
     title = p.stem if p.stem else "未命名书籍"
     author = ""
 
-    ro_meta = lookup_book_meta_readonly(p, library_dir=calibre_library_dir)
-    if ro_meta is not None:
-        ro_title, ro_author, _ = ro_meta
-        return ro_title, ro_author, ext
+    meta_res = lookup_book_meta_with_diagnostics(p, library_dir=calibre_library_dir)
+    if meta_res.is_hit:
+        return meta_res.title, meta_res.author, ext, meta_res
 
     if p.exists() and p.is_file() and p.suffix.lower() == ".epub":
         try:
@@ -74,6 +76,12 @@ def extract_book_meta(book_path: Path, calibre_library_dir: str = "") -> Tuple[s
                         author = ", ".join(creators)
         except Exception:
             pass
+    return title, author, ext, meta_res
+
+
+def extract_book_meta(book_path: Path, calibre_library_dir: str = "") -> Tuple[str, str, str]:
+    """兼容旧调用方：返回 (书名, 作者, 格式)。"""
+    title, author, ext, _ = extract_book_meta_with_diagnostics(book_path, calibre_library_dir=calibre_library_dir)
     return title, author, ext
 
 
@@ -86,12 +94,26 @@ def run_and_track(
     author_override: str = "",
     status: str = "在读",
     calibre_library_dir: str = "",
+    library_dir_override: str = "",
+    calibre_book_id: str = "",
+    on_started: Optional[Callable[[SessionRecord], None]] = None,
+    on_progress: Optional[Callable[[SessionRecord], None]] = None,
+    progress_interval_sec: int = 30,
 ) -> Optional[SessionRecord]:
-    ro_meta = lookup_book_meta_readonly(book_path, library_dir=calibre_library_dir)
-    tags = ro_meta[2] if ro_meta is not None else ""
-    title, author, fmt = extract_book_meta(book_path, calibre_library_dir=calibre_library_dir)
+    title, author, fmt, meta_res = extract_book_meta_with_diagnostics(
+        book_path, calibre_library_dir=calibre_library_dir
+    )
+    tags = meta_res.tags if meta_res.is_hit else ""
     title = title_override.strip() or title
     author = author_override.strip() or author
+    eff_library_dir = library_dir_override.strip() or (meta_res.library_dir if meta_res.is_hit else "")
+    eff_book_id = str(calibre_book_id or "").strip() or (meta_res.book_id if meta_res.is_hit else "")
+
+    base_notes = []
+    if meta_res.status == "library_error":
+        base_notes.append(f"[书库读取诊断:{meta_res.diagnostic}]")
+    elif meta_res.status == "outside_library" and calibre_library_dir.strip():
+        base_notes.append("[库外安全回退]")
 
     start_ts = int(time.time())
     proc = subprocess.Popen(
@@ -100,16 +122,61 @@ def run_and_track(
         cwd=str(viewer_exe.parent),
     )
 
+    if on_started is not None:
+        on_started(
+            SessionRecord(
+                id=None,
+                book_path=str(book_path),
+                title=title,
+                author=author,
+                source_format=fmt,
+                start_ts=start_ts,
+                end_ts=start_ts,
+                duration_sec=0,
+                status=status or "在读",
+                tags=tags,
+                notes=" ".join(base_notes),
+                record_mode="auto_active",
+                library_dir=eff_library_dir,
+                calibre_book_id=eff_book_id,
+            )
+        )
+
     max_sec = max(60, int(max_minutes) * 60)
     capped_by_timeout = False
     exit_code: Optional[int] = None
+    last_progress_ts = start_ts
+    interval = max(5, int(progress_interval_sec))
+
     while True:
         exit_code = proc.poll()
+        now_ts = int(time.time())
         if exit_code is not None:
             break
-        if int(time.time()) - start_ts >= max_sec:
+        elapsed = max(0, now_ts - start_ts)
+        if elapsed >= max_sec:
             capped_by_timeout = True
             break
+        if on_progress is not None and (now_ts - last_progress_ts) >= interval:
+            last_progress_ts = now_ts
+            on_progress(
+                SessionRecord(
+                    id=None,
+                    book_path=str(book_path),
+                    title=title,
+                    author=author,
+                    source_format=fmt,
+                    start_ts=start_ts,
+                    end_ts=now_ts,
+                    duration_sec=min(elapsed, max_sec),
+                    status=status or "在读",
+                    tags=tags,
+                    notes=" ".join(base_notes),
+                    record_mode="auto_active",
+                    library_dir=eff_library_dir,
+                    calibre_book_id=eff_book_id,
+                )
+            )
         time.sleep(1.0)
 
     raw_sec = max(0, int(time.time()) - start_ts)
@@ -118,16 +185,25 @@ def run_and_track(
 
     was_capped = capped_by_timeout or raw_sec > max_sec
     effective_sec = min(raw_sec, max_sec)
-    notes = []
+    notes = list(base_notes)
     if was_capped:
         notes.append(f"[超出单次上限{max_minutes}分钟已自动截断]")
     if exit_code is not None and exit_code != 0:
         notes.append(f"[阅读器异常退出(code={exit_code})]")
 
     return SessionRecord(
-        id=None, book_path=str(book_path), title=title, author=author,
-        source_format=fmt, start_ts=start_ts, end_ts=start_ts + effective_sec,
-        duration_sec=effective_sec, status=status or "在读",
-        tags=tags, notes=" ".join(notes),
+        id=None,
+        book_path=str(book_path),
+        title=title,
+        author=author,
+        source_format=fmt,
+        start_ts=start_ts,
+        end_ts=start_ts + effective_sec,
+        duration_sec=effective_sec,
+        status=status or "在读",
+        tags=tags,
+        notes=" ".join(notes),
         record_mode="auto_capped" if was_capped else "auto_viewer",
+        library_dir=eff_library_dir,
+        calibre_book_id=eff_book_id,
     )

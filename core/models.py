@@ -25,6 +25,8 @@ class SessionRecord:
     tags: str = ""
     notes: str = ""
     record_mode: str = "manual"
+    library_dir: str = ""
+    calibre_book_id: str = ""
 
     @property
     def date_str(self) -> str:

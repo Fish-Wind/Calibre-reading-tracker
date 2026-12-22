@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from core.calibre_reader import detect_calibre_library, find_calibre_db
+from core.calibre_reader import detect_calibre_library, find_calibre_db, validate_calibre_library
 
 APP_NAME = "CalibreReadingTracker"
 APP_VERSION = "0.1.0"
@@ -111,5 +111,32 @@ class ConfigStore:
     def db_path(self) -> Path:
         return self.data_dir_path() / "reading_tracker.sqlite"
 
+    def resolve_calibre_library_dir(self, preferred: str = "") -> str:
+        """按 传入值 -> config.json 持久化值 -> CALIBRE_LIBRARY_DIR -> 自动探测 顺序解析。"""
+        candidates = [
+            (preferred or "").strip(),
+            str(self.get("calibre_library_dir", "") or "").strip(),
+            os.environ.get("CALIBRE_LIBRARY_DIR", "").strip(),
+            detect_calibre_library(),
+        ]
+        for cand in candidates:
+            if cand:
+                return str(Path(cand).expanduser().resolve())
+        return ""
+
+    def set_calibre_library_dir(self, library_dir: str) -> tuple[bool, str]:
+        """校验并持久化当前选定的 Calibre 书库目录；传空串表示清空（纯库外模式）。"""
+        raw = (library_dir or "").strip()
+        if not raw:
+            self.set("calibre_library_dir", "")
+            self.save()
+            return True, "已清空 Calibre 书库路径，将仅使用库外回退模式。"
+        ok, db_path, msg = validate_calibre_library(raw)
+        if not ok or db_path is None:
+            return False, msg
+        self.set("calibre_library_dir", str(db_path.parent.resolve()))
+        self.save()
+        return True, msg
+
     def calibre_db_path(self) -> Optional[Path]:
-        return find_calibre_db(library_dir=str(self.get("calibre_library_dir", "")))
+        return find_calibre_db(library_dir=self.resolve_calibre_library_dir())

@@ -82,17 +82,43 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
                 return 1
             max_min = args.max_minutes if args.max_minutes > 0 else int(cfg.get("max_session_minutes", 240))
-            library_dir = args.library_dir.strip() or str(cfg.get("calibre_library_dir", ""))
+            library_dir = cfg.resolve_calibre_library_dir(args.library_dir)
+            resolved_book = Path(target_book).expanduser().resolve()
+            from core.calibre_reader import lookup_book_meta_with_diagnostics
+
+            meta_res = lookup_book_meta_with_diagnostics(resolved_book, library_dir=library_dir)
+            if meta_res.status != "library_hit":
+                print(f"[DIAG:{meta_res.status}] {meta_res.diagnostic}", file=sys.stderr)
+
+            active_id: Optional[int] = None
+
+            def _on_started(srec) -> None:
+                nonlocal active_id
+                active_id = store.save_session(srec)
+
+            def _on_progress(srec) -> None:
+                if active_id is not None:
+                    srec.id = active_id
+                    store.update_session(srec)
+
             rec = run_and_track(
                 viewer_exe=Path(viewer),
-                book_path=Path(target_book).expanduser().resolve(),
+                book_path=resolved_book,
                 max_minutes=max_min,
                 min_save_seconds=int(cfg.get("min_save_seconds", 10)),
                 title_override=args.title,
                 author_override=args.author,
                 calibre_library_dir=library_dir,
+                on_started=_on_started,
+                on_progress=_on_progress,
             )
-            if rec is not None:
+            if rec is None:
+                if active_id is not None:
+                    store.delete_session(active_id)
+            elif active_id is not None:
+                rec.id = active_id
+                store.update_session(rec)
+            else:
                 store.save_session(rec)
             return 0
 

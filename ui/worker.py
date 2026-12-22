@@ -1,4 +1,4 @@
-"""ui/worker.py — 后台线程监听 ebook-viewer.exe 退出，避免阻塞主界面。"""
+"""ui/worker.py — 后台线程监听 ebook-viewer.exe 退出，并通过生命周期信号同步记录。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from core.watcher import run_and_track
 
 
 class ViewerTrackWorker(QThread):
+    session_started = pyqtSignal(object)
+    session_progress = pyqtSignal(object)
     finished_record = pyqtSignal(object, str)
 
     def __init__(
@@ -23,6 +25,8 @@ class ViewerTrackWorker(QThread):
         author: str = "",
         status: str = "在读",
         calibre_library_dir: str = "",
+        library_dir_override: str = "",
+        calibre_book_id: str = "",
     ):
         super().__init__()
         self.viewer_exe = viewer_exe
@@ -33,6 +37,8 @@ class ViewerTrackWorker(QThread):
         self.author = author
         self.status = status
         self.calibre_library_dir = calibre_library_dir
+        self.library_dir_override = library_dir_override
+        self.calibre_book_id = calibre_book_id
 
     def run(self) -> None:
         try:
@@ -45,6 +51,10 @@ class ViewerTrackWorker(QThread):
                 author_override=self.author,
                 status=self.status,
                 calibre_library_dir=self.calibre_library_dir,
+                library_dir_override=self.library_dir_override,
+                calibre_book_id=self.calibre_book_id,
+                on_started=lambda r: self.session_started.emit(r),
+                on_progress=lambda r: self.session_progress.emit(r),
             )
             self.finished_record.emit(rec, "")
         except Exception:
