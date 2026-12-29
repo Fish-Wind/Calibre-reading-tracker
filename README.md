@@ -7,9 +7,12 @@
 本项目**不打包成独立 EXE**，直接基于本机 Python + PyQt6 运行，采用外部“启动器套壳 + 只读元数据读取”方式工作：
 
 1. **打开阅读账本**：双击 `打开阅读账本.bat`（或运行 `python launcher.py`），打开主窗口并自动加载 `features/` 下的玩法模块。
-2. **计时阅读**：支持两种闭环入口：
-   - **书库选书（推荐）**：点击主窗口「书库选书」，自由选择或切换 Calibre 书库目录（自动只读校验 `metadata.db`），直接浏览并搜索书目、选择格式后拉起 `ebook-viewer.exe` 阅读（不复制原书、不写入原书库）。
+2. **计时阅读与日常记账**：支持以下核心入口：
+   - **书库选书（推荐）**：点击主窗口「书库选书」，自由选择或切换 Calibre 书库目录（自动只读校验 `metadata.db`），直接浏览并搜索书目、选择格式后拉起 `ebook-viewer.exe` 阅读（不复制原书、不写入原书库），也可点击「+ 加入想读」编辑信息后登记到想读清单。
    - **直接打开文件**：点击主窗口「打开电子书并计时」（或通过命令行带文件路径参数运行 `launcher.py`）。
+   - **新增补录与预登记想读**：点击主窗口「+ 新增补录」录入纸质书或离线阅读记录；新增时将状态选为 `想读` 或直接点击「加入想读清单」，无需填写阅读时间与时长，编辑完书名/作者/标签/备注即可存入独立想读清单。
+   - **按书按日合并与明细管理**：在「日历与账本」页支持一键切换「按书按日合并」与逐条明细视图（偏好自动保存）；多条记录的合并行双击或编辑可进入当日明细弹窗逐条修改/删除，删除时提供单条管理或批量删除当日记录的确认选项。
+   - **状态精简与存档刷新**：阅读状态统一精简为 `在读` / `读完` / `想读`（自动兼容历史库中的旧状态）；顶部工具栏提供「刷新存档」按钮（快捷键 `F5`），可重新读取本地配置与 SQLite 存档并刷新所有统计与标签页。
    程序会：
    - 优先以 **SQLite 严格只读模式**（`mode=ro` + `PRAGMA query_only = ON`）查询 Calibre 书库的 `metadata.db`，读取准确的书名、作者、标签与书籍标识；
    - 对 Windows 路径进行大小写与分隔符归一化，并明确区分三种诊断状态：**库内命中 (`library_hit`)**、**库外安全回退 (`outside_library`)**、**库损坏/不可读 (`library_error`)**，未命中时自动回退到 `.epub` 内部 OPF 元数据或文件名；
@@ -42,7 +45,10 @@
 
 ```powershell
 # 语法编译检查
-python -m py_compile launcher.py core\*.py ui\*.py
+python -m py_compile launcher.py core\*.py ui\*.py features\*.py
+
+# 运行自动化单元测试（无头 PyQt6，使用临时目录，不触碰真实存档）
+$env:QT_QPA_PLATFORM='offscreen'; python -m unittest discover -s tests -v
 
 # 只读书库列表 / 库内命中 / 库外回退 / 损坏库诊断冒烟检查
 python -c "from core.calibre_reader import validate_calibre_library, list_library_books_with_diagnostics, lookup_book_meta_with_diagnostics; print('reader module OK')"
@@ -56,11 +62,11 @@ CalibreReadingTracker/
 ├── requirements.txt            # 依赖清单（PyQt6 / Pillow / numpy）
 ├── assets/                     # 应用图标与 3D 书架参数（bookshelf_params.json）
 ├── core/                       # 底层单职责小模块
-│   ├── config.py               # 外部配置与路径探测
+│   ├── config.py               # 外部配置读取/重载与路径探测
 │   ├── calibre_reader.py       # Calibre metadata.db 严格只读读取
 │   ├── book_assets.py          # 只读封面与元数据提取、三面贴图生成与缓存
-│   ├── models.py               # 数据结构与格式化
-│   ├── store.py                # 独立 SQLite 阅读记录存储
+│   ├── models.py               # 阅读记录、按书按日汇总与想读书单数据模型
+│   ├── store.py                # 独立 SQLite 阅读记录与想读清单存储
 │   ├── exporter.py             # Markdown / CSV 报告导出
 │   ├── watcher.py              # 环境变量净化与阅读器进程计时
 │   ├── win_register.py         # Windows HKCU 右键与桌面快捷方式
@@ -72,9 +78,13 @@ CalibreReadingTracker/
 │   ├── dialogs.py
 │   └── worker.py
 ├── features/                   # 可插拔玩法目录（删掉或加 _ 前缀即可关闭）
-│   ├── ledger_tab.py           # 日历热力图与可编辑阅读账本
-│   ├── ranking_tab.py          # 排行榜与完结状态切换
+│   ├── ledger_tab.py           # 日历热力图、按书按日合并与可编辑阅读账本
+│   ├── ranking_tab.py          # 排行榜与读完状态切换
+│   ├── wishlist_tab.py         # 想读清单（独立预登记书单、进度对照与一键开读）
 │   └── bookshelf_3d/           # 3D 互动书架（HTML / CSS / JS / builder / vendor/three.min.js）
+├── tests/                      # 自动化单元测试（合并展示、状态精简、存档刷新与想读清单）
+│   ├── test_daily_book_merge.py
+│   └── test_wishlist.py
 ├── tools/
 │   └── uninstall_cli.py        # 交互式完整卸载入口
 └── 打开阅读账本.bat
