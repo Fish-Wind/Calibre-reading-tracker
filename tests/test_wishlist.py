@@ -193,23 +193,94 @@ class TestWishlistStoreAndUI(unittest.TestCase):
 
         self.cfg.set("calibre_library_dir", str(self.tmp_path))
         win = TrackerMainWindow(self.cfg, self.store, self.repo_dir, self.repo_dir / "assets" / "app_icon.png")
+
+        def fake_edit_before_add(edit_dlg):
+            self.assertEqual(edit_dlg.title_edit.text(), "书库想读测试书")
+            self.assertTrue(edit_dlg.title_edit.isEnabled())
+            self.assertTrue(edit_dlg.notes_edit.isEnabled())
+            edit_dlg.title_edit.setText("书库想读测试书（修订版）")
+            edit_dlg.notes_edit.setPlainText("优先安排阅读")
+            return WantToReadDialog.DialogCode.Accepted
+
         with patch(
             "ui.dialogs.list_library_books_with_diagnostics",
             return_value=([fake_item], "ok", "已加载 1 本书"),
-        ):
+        ), patch.object(WantToReadDialog, "exec", fake_edit_before_add):
             dlg = LibraryBrowserDialog(self.cfg, on_add_wishlist=win.add_to_wishlist, parent=win)
             self.assertFalse(dlg.btn_wishlist.isEnabled())
             dlg.table.selectRow(0)
             self.assertTrue(dlg.btn_wishlist.isEnabled())
             dlg.btn_wishlist.click()
-            self.assertIn("已加入想读清单", dlg.diag_label.text())
+            self.assertIn("已加入想读清单：《书库想读测试书（修订版）》", dlg.diag_label.text())
             dlg.close()
 
         items = self.store.list_want_to_read()
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0].title, "书库想读测试书")
+        self.assertEqual(items[0].title, "书库想读测试书（修订版）")
+        self.assertEqual(items[0].notes, "优先安排阅读")
         self.assertEqual(items[0].calibre_book_id, "42")
         self.assertEqual(items[0].book_path, str(book_file))
+        win.close()
+
+    def test_add_manual_record_dialog_can_add_editable_wishlist_book(self) -> None:
+        win = TrackerMainWindow(self.cfg, self.store, self.repo_dir, self.repo_dir / "assets" / "app_icon.png")
+
+        def choose_status_wishlist(dlg_self):
+            dlg_self.title_edit.setText("置身事内")
+            dlg_self.author_edit.setText("兰小欢")
+            dlg_self.fmt_combo.setCurrentText("纸质书")
+            dlg_self.tags_edit.setText("经济")
+            dlg_self.notes_edit.setPlainText("从补录窗口直接登记想读")
+            dlg_self.status_combo.setCurrentText("想读")
+            self.assertFalse(dlg_self.start_edit.isEnabled())
+            self.assertFalse(dlg_self.dur_spin.isEnabled())
+            self.assertTrue(dlg_self.title_edit.isEnabled())
+            self.assertTrue(dlg_self.notes_edit.isEnabled())
+            self.assertEqual(dlg_self.ok_btn.text(), "保存到想读清单")
+            dlg_self._on_ok()
+            return SessionEditDialog.DialogCode.Accepted
+
+        with patch.object(SessionEditDialog, "exec", choose_status_wishlist):
+            win.add_manual_record()
+
+        self.assertEqual(self.store.list_sessions(), [])
+        items = self.store.list_want_to_read()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].title, "置身事内")
+        self.assertEqual(items[0].notes, "从补录窗口直接登记想读")
+
+        def click_wishlist_button(dlg_self):
+            dlg_self.title_edit.setText("深入理解计算机系统")
+            dlg_self.author_edit.setText("Bryant")
+            dlg_self.notes_edit.setPlainText("按钮直存想读")
+            self.assertFalse(dlg_self.btn_save_wishlist.isHidden())
+            dlg_self._on_save_wishlist()
+            return SessionEditDialog.DialogCode.Accepted
+
+        with patch.object(SessionEditDialog, "exec", click_wishlist_button):
+            win.add_manual_record()
+
+        self.assertEqual(self.store.list_sessions(), [])
+        titles = {b.title for b in self.store.list_want_to_read()}
+        self.assertEqual(titles, {"置身事内", "深入理解计算机系统"})
+
+        existing = SessionRecord(
+            id=99,
+            book_path="",
+            title="已有记录",
+            author="作者",
+            source_format="EPUB",
+            start_ts=_ts(2026, 12, 29, 9, 0),
+            end_ts=_ts(2026, 12, 29, 9, 30),
+            duration_sec=1800,
+            status="在读",
+        )
+        edit_existing_dlg = SessionEditDialog(rec=existing, parent=win)
+        self.assertTrue(edit_existing_dlg.btn_save_wishlist.isHidden())
+        edit_existing_dlg.status_combo.setCurrentText("想读")
+        self.assertTrue(edit_existing_dlg.start_edit.isEnabled())
+        self.assertTrue(edit_existing_dlg.dur_spin.isEnabled())
+        edit_existing_dlg.close()
         win.close()
 
 

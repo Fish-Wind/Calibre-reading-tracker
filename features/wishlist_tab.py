@@ -226,7 +226,13 @@ class WishlistTabWidget(QWidget):
         )
         dlg = SessionEditDialog(rec=prefill, calibre_library_dir=self._calibre_library_dir(), parent=self)
         if dlg.exec() == SessionEditDialog.DialogCode.Accepted:
-            self.ctx.store.save_session(dlg.build_record())
+            if dlg.save_as_wishlist:
+                updated = dlg.build_want_to_read()
+                updated.id = item.id
+                updated.added_ts = item.added_ts
+                self.ctx.store.update_want_to_read(updated)
+            else:
+                self.ctx.store.save_session(dlg.build_record())
             self.ctx.refresh_all()
 
     def _build_context_menu(self) -> Optional[QMenu]:

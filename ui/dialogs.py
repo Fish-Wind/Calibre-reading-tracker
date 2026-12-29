@@ -47,10 +47,15 @@ class SessionEditDialog(QDialog):
         super().__init__(parent)
         self.rec = rec
         self.calibre_library_dir = calibre_library_dir
-        self.setWindowTitle("编辑阅读记录" if rec and rec.id else "新增 / 补录阅读记录")
-        self.setMinimumWidth(500)
+        self._is_new_record = not (rec and rec.id is not None)
+        self.save_as_wishlist = False
+        self._resolved_library_dir = rec.library_dir if rec else ""
+        self._resolved_book_id = rec.calibre_book_id if rec else ""
+        self.setWindowTitle("编辑阅读记录" if not self._is_new_record else "新增 / 补录书籍与记录")
+        self.setMinimumWidth(520)
         self._build_ui()
         self._load(rec)
+        self._sync_status_mode()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -81,6 +86,7 @@ class SessionEditDialog(QDialog):
 
         self.status_combo = QComboBox()
         self.status_combo.addItems(STATUS_OPTIONS)
+        self.status_combo.currentTextChanged.connect(self._sync_status_mode)
         form.addRow("状态：", self.status_combo)
 
         p_row = QHBoxLayout()
@@ -101,11 +107,21 @@ class SessionEditDialog(QDialog):
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("保存")
+        self.ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok_btn.setText("保存")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        self.btn_save_wishlist = buttons.addButton("加入想读清单", QDialogButtonBox.ButtonRole.ActionRole)
+        self.btn_save_wishlist.clicked.connect(self._on_save_wishlist)
         buttons.accepted.connect(self._on_ok)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _sync_status_mode(self) -> None:
+        is_wishlist = self._is_new_record and (self.status_combo.currentText().strip() == "想读")
+        self.start_edit.setEnabled(not is_wishlist)
+        self.dur_spin.setEnabled(not is_wishlist)
+        self.ok_btn.setText("保存到想读清单" if is_wishlist else "保存")
+        self.btn_save_wishlist.setVisible(self._is_new_record and not is_wishlist)
 
     def _load(self, rec: Optional[SessionRecord]) -> None:
         if not rec:
@@ -145,8 +161,11 @@ class SessionEditDialog(QDialog):
             self.title_edit.setText(title)
         if not self.author_edit.text().strip() and author:
             self.author_edit.setText(author)
-        if meta_res.is_hit and not self.tags_edit.text().strip() and meta_res.tags:
-            self.tags_edit.setText(meta_res.tags)
+        if meta_res.is_hit:
+            if not self.tags_edit.text().strip() and meta_res.tags:
+                self.tags_edit.setText(meta_res.tags)
+            self._resolved_library_dir = meta_res.library_dir
+            self._resolved_book_id = str(meta_res.book_id or "")
         elif meta_res.status == "library_error":
             QMessageBox.warning(self, "书库只读诊断", meta_res.diagnostic)
         if fmt:
@@ -156,6 +175,14 @@ class SessionEditDialog(QDialog):
         if not self.title_edit.text().strip():
             QMessageBox.warning(self, "缺少书名", "请填写书名。")
             return
+        self.save_as_wishlist = self._is_new_record and (self.status_combo.currentText().strip() == "想读")
+        self.accept()
+
+    def _on_save_wishlist(self) -> None:
+        if not self.title_edit.text().strip():
+            QMessageBox.warning(self, "缺少书名", "请填写书名。")
+            return
+        self.save_as_wishlist = True
         self.accept()
 
     def build_record(self) -> SessionRecord:
@@ -174,6 +201,22 @@ class SessionEditDialog(QDialog):
             tags=self.tags_edit.text().strip(),
             notes=self.notes_edit.toPlainText().strip(),
             record_mode=self.rec.record_mode if self.rec else "manual",
+            library_dir=self._resolved_library_dir,
+            calibre_book_id=self._resolved_book_id,
+        )
+
+    def build_want_to_read(self) -> WantToReadBook:
+        return WantToReadBook(
+            id=None,
+            book_path=self.path_edit.text().strip(),
+            title=self.title_edit.text().strip(),
+            author=self.author_edit.text().strip(),
+            source_format=self.fmt_combo.currentText().strip(),
+            added_ts=int(datetime.now().timestamp()),
+            tags=self.tags_edit.text().strip(),
+            notes=self.notes_edit.toPlainText().strip(),
+            library_dir=self._resolved_library_dir,
+            calibre_book_id=self._resolved_book_id,
         )
 
 
@@ -611,11 +654,15 @@ class LibraryBrowserDialog(QDialog):
             library_dir=item.library_dir,
             calibre_book_id=str(item.book_id),
         )
-        created = self.on_add_wishlist(book)
+        edit_dlg = WantToReadDialog(item=book, calibre_library_dir=item.library_dir, parent=self)
+        if edit_dlg.exec() != WantToReadDialog.DialogCode.Accepted:
+            return
+        edited = edit_dlg.build_book()
+        created = self.on_add_wishlist(edited)
         if created:
-            self._set_diag("ok", f"已加入想读清单：《{item.title}》")
+            self._set_diag("ok", f"已加入想读清单：《{edited.title}》")
         else:
-            self._set_diag("ok", f"《{item.title}》已在想读清单中，已更新书籍信息。")
+            self._set_diag("ok", f"《{edited.title}》已在想读清单中，已更新书籍信息。")
 
     def _accept_selected(self) -> None:
         item = self._current_item()

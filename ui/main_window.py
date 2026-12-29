@@ -168,11 +168,14 @@ class TrackerMainWindow(QMainWindow):
 
     # ===== 通用动作 =====
     def add_manual_record(self) -> None:
-        lib_dir = str(self.cfg.get("calibre_library_dir", ""))
+        lib_dir = self.cfg.resolve_calibre_library_dir()
         dlg = SessionEditDialog(calibre_library_dir=lib_dir, parent=self)
         if dlg.exec() == SessionEditDialog.DialogCode.Accepted:
-            self.store.save_session(dlg.build_record())
-            self.refresh_all()
+            if dlg.save_as_wishlist:
+                self.add_to_wishlist(dlg.build_want_to_read())
+            else:
+                self.store.save_session(dlg.build_record())
+                self.refresh_all()
 
     def open_book_and_track(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
