@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-from core.models import COMPLETED_STATUSES, SessionRecord
+from core.models import COMPLETED_STATUSES, SessionRecord, WantToReadBook
 
 
 class ReadingStore:
@@ -51,6 +52,23 @@ class ReadingStore:
             if "calibre_book_id" not in existing_cols:
                 conn.execute("ALTER TABLE reading_sessions ADD COLUMN calibre_book_id TEXT DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_start_ts ON reading_sessions(start_ts)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS want_to_read (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    book_path TEXT DEFAULT '',
+                    title TEXT NOT NULL,
+                    author TEXT DEFAULT '',
+                    source_format TEXT DEFAULT '',
+                    added_ts INTEGER NOT NULL DEFAULT 0,
+                    tags TEXT DEFAULT '',
+                    notes TEXT DEFAULT '',
+                    library_dir TEXT DEFAULT '',
+                    calibre_book_id TEXT DEFAULT ''
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_want_to_read_added_ts ON want_to_read(added_ts)")
             conn.commit()
 
     @staticmethod
@@ -141,6 +159,35 @@ class ReadingStore:
             conn.commit()
             return cur.rowcount > 0
 
+    def delete_sessions(self, record_ids: List[int]) -> int:
+        valid_ids: List[int] = []
+        seen = set()
+        for rid in record_ids:
+            if rid is None or isinstance(rid, bool):
+                continue
+            try:
+                ival = int(rid)
+            except (TypeError, ValueError):
+                continue
+            if ival not in seen:
+                seen.add(ival)
+                valid_ids.append(ival)
+        if not valid_ids:
+            return 0
+
+        deleted = 0
+        with self._connect() as conn:
+            for start in range(0, len(valid_ids), 500):
+                chunk = valid_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"DELETE FROM reading_sessions WHERE id IN ({placeholders})",
+                    chunk,
+                )
+                deleted += max(0, int(cur.rowcount))
+            conn.commit()
+        return deleted
+
     def set_book_status(self, title: str, new_status: str) -> int:
         with self._connect() as conn:
             cur = conn.execute(
@@ -168,11 +215,11 @@ class ReadingStore:
             if date_filter and rec.date_str != date_filter:
                 continue
             if status_filter and status_filter != "全部状态":
-                if status_filter == "已完结" and rec.status not in COMPLETED_STATUSES:
+                if status_filter in ("已读完", "已完结") and rec.status not in COMPLETED_STATUSES:
                     continue
-                if status_filter == "未完结" and rec.status in COMPLETED_STATUSES:
+                if status_filter in ("未读完", "未完结") and rec.status in COMPLETED_STATUSES:
                     continue
-                if status_filter not in ("已完结", "未完结") and rec.status != status_filter:
+                if status_filter not in ("已读完", "未读完", "已完结", "未完结") and rec.status != status_filter:
                     continue
             if kw:
                 hay = " ".join([rec.title, rec.author, rec.source_format, rec.status, rec.tags, rec.notes]).lower()
@@ -229,9 +276,9 @@ class ReadingStore:
         for b in books.values():
             completed = b["status"] in COMPLETED_STATUSES
             b["is_completed"] = completed
-            if completion_filter == "已完结" and not completed:
+            if completion_filter in ("已读完", "已完结") and not completed:
                 continue
-            if completion_filter == "未完结" and completed:
+            if completion_filter in ("未读完", "未完结") and completed:
                 continue
             ranked.append(b)
 
@@ -239,6 +286,124 @@ class ReadingStore:
         for idx, item in enumerate(ranked, start=1):
             item["rank"] = idx
         return ranked
+
+    @staticmethod
+    def _row_to_want_to_read(row: sqlite3.Row) -> WantToReadBook:
+        keys = set(row.keys())
+        return WantToReadBook(
+            id=int(row["id"]),
+            book_path=row["book_path"] or "",
+            title=row["title"] or "",
+            author=row["author"] or "",
+            source_format=row["source_format"] or "",
+            added_ts=int(row["added_ts"] or 0),
+            tags=row["tags"] or "",
+            notes=row["notes"] or "",
+            library_dir=(row["library_dir"] or "") if "library_dir" in keys else "",
+            calibre_book_id=(row["calibre_book_id"] or "") if "calibre_book_id" in keys else "",
+        )
+
+    def add_want_to_read(self, item: WantToReadBook) -> Tuple[int, bool]:
+        title = (item.title or "未命名书籍").strip()
+        added_ts = int(item.added_ts) if item.added_ts else int(time.time())
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM want_to_read WHERE lower(trim(title)) = lower(trim(?)) ORDER BY id ASC LIMIT 1",
+                (title,),
+            ).fetchone()
+            if existing is not None:
+                prev = self._row_to_want_to_read(existing)
+                conn.execute(
+                    """
+                    UPDATE want_to_read
+                    SET book_path = ?, title = ?, author = ?, source_format = ?,
+                        tags = ?, notes = ?, library_dir = ?, calibre_book_id = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        item.book_path.strip() or prev.book_path,
+                        title,
+                        item.author.strip() or prev.author,
+                        item.source_format.strip() or prev.source_format,
+                        item.tags.strip() or prev.tags,
+                        item.notes.strip() or prev.notes,
+                        item.library_dir.strip() or prev.library_dir,
+                        str(item.calibre_book_id or "").strip() or prev.calibre_book_id,
+                        int(prev.id),
+                    ),
+                )
+                conn.commit()
+                return int(prev.id), False
+
+            cur = conn.execute(
+                """
+                INSERT INTO want_to_read (
+                    book_path, title, author, source_format, added_ts,
+                    tags, notes, library_dir, calibre_book_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item.book_path.strip(),
+                    title,
+                    item.author.strip(),
+                    item.source_format.strip(),
+                    added_ts,
+                    item.tags.strip(),
+                    item.notes.strip(),
+                    item.library_dir.strip(),
+                    str(item.calibre_book_id or "").strip(),
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid), True
+
+    def update_want_to_read(self, item: WantToReadBook) -> bool:
+        if item.id is None:
+            raise ValueError("更新想读书籍时 id 不能为空")
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE want_to_read
+                SET book_path = ?, title = ?, author = ?, source_format = ?,
+                    tags = ?, notes = ?, library_dir = ?, calibre_book_id = ?
+                WHERE id = ?
+                """,
+                (
+                    item.book_path.strip(),
+                    (item.title or "未命名书籍").strip(),
+                    item.author.strip(),
+                    item.source_format.strip(),
+                    item.tags.strip(),
+                    item.notes.strip(),
+                    item.library_dir.strip(),
+                    str(item.calibre_book_id or "").strip(),
+                    int(item.id),
+                ),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def delete_want_to_read(self, item_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM want_to_read WHERE id = ?", (int(item_id),))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def list_want_to_read(self, keyword: str = "") -> List[WantToReadBook]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM want_to_read ORDER BY added_ts DESC, id DESC"
+            ).fetchall()
+        kw = (keyword or "").strip().lower()
+        results: List[WantToReadBook] = []
+        for row in rows:
+            item = self._row_to_want_to_read(row)
+            if kw:
+                hay = " ".join([item.title, item.author, item.source_format, item.tags, item.notes]).lower()
+                if kw not in hay:
+                    continue
+            results.append(item)
+        return results
 
     def daily_totals(self) -> Dict[str, int]:
         totals: Dict[str, int] = {}

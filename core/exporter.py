@@ -58,7 +58,7 @@ def export_markdown(
         "",
         f"- **导出时间**：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"- **统计范围**：{scope_label}（{len(rows)} 条记录，累计 {format_duration(scope_sec)}）",
-        f"- **全局累计**：总时长 {format_duration(stats['total_sec'])} ｜ 本月 {format_duration(stats['month_sec'])} ｜ 书目数 {stats['book_count']} 本（已完结 {stats['completed_count']} / 未完结 {stats['ongoing_count']}） ｜ 连续阅读 {stats['current_streak']} 天",
+        f"- **全局累计**：总时长 {format_duration(stats['total_sec'])} ｜ 本月 {format_duration(stats['month_sec'])} ｜ 书目数 {stats['book_count']} 本（已读完 {stats['completed_count']} / 未读完 {stats['ongoing_count']}） ｜ 连续阅读 {stats['current_streak']} 天",
         "",
         "## 一、阅读时长排行榜",
         "",

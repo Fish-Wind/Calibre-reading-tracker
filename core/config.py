@@ -97,6 +97,10 @@ class ConfigStore:
             encoding="utf-8",
         )
 
+    def reload(self) -> Dict[str, Any]:
+        self.data = self._load()
+        return self.data
+
     def get(self, key: str, default: Any = None) -> Any:
         return self.data.get(key, default)
 

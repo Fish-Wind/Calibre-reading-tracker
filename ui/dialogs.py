@@ -37,7 +37,7 @@ from core.calibre_reader import (
     validate_calibre_library,
 )
 from core.config import ConfigStore, detect_ebook_viewer
-from core.models import FORMAT_OPTIONS, STATUS_OPTIONS, SessionRecord
+from core.models import FORMAT_OPTIONS, STATUS_OPTIONS, SessionRecord, WantToReadBook
 from core.watcher import extract_book_meta_with_diagnostics
 from core.win_register import create_desktop_shortcut, register_open_with, unregister_open_with
 
@@ -123,7 +123,8 @@ class SessionEditDialog(QDialog):
         if qdt.isValid():
             self.start_edit.setDateTime(qdt)
         self.dur_spin.setValue(max(1, int(round(rec.duration_sec / 60))))
-        idx = self.status_combo.findText(rec.status)
+        mapped_status = "读完" if rec.status == "完结" else rec.status
+        idx = self.status_combo.findText(mapped_status)
         if idx >= 0:
             self.status_combo.setCurrentIndex(idx)
         self.path_edit.setText(rec.book_path)
@@ -173,6 +174,116 @@ class SessionEditDialog(QDialog):
             tags=self.tags_edit.text().strip(),
             notes=self.notes_edit.toPlainText().strip(),
             record_mode=self.rec.record_mode if self.rec else "manual",
+        )
+
+
+class WantToReadDialog(QDialog):
+    def __init__(self, item: Optional[WantToReadBook] = None, calibre_library_dir: str = "", parent=None):
+        super().__init__(parent)
+        self.item = item
+        self.calibre_library_dir = calibre_library_dir
+        self._resolved_library_dir = item.library_dir if item else ""
+        self._resolved_book_id = item.calibre_book_id if item else ""
+        self.setWindowTitle("编辑想读书籍" if item and item.id else "添加到想读清单")
+        self.setMinimumWidth(480)
+        self._build_ui()
+        self._load(item)
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.title_edit = QLineEdit()
+        self.title_edit.setPlaceholderText("必填")
+        form.addRow("书名 *：", self.title_edit)
+
+        self.author_edit = QLineEdit()
+        form.addRow("作者：", self.author_edit)
+
+        self.fmt_combo = QComboBox()
+        self.fmt_combo.setEditable(True)
+        self.fmt_combo.addItems(FORMAT_OPTIONS)
+        form.addRow("来源 / 格式：", self.fmt_combo)
+
+        p_row = QHBoxLayout()
+        self.path_edit = QLineEdit()
+        self.path_edit.setPlaceholderText("可选，选择电子书可自动识别书名/作者")
+        btn_pick = QPushButton("选择文件...")
+        btn_pick.clicked.connect(self._pick_book)
+        p_row.addWidget(self.path_edit)
+        p_row.addWidget(btn_pick)
+        form.addRow("书籍路径：", p_row)
+
+        self.tags_edit = QLineEdit()
+        form.addRow("标签：", self.tags_edit)
+
+        self.notes_edit = QPlainTextEdit()
+        self.notes_edit.setMaximumHeight(90)
+        self.notes_edit.setPlaceholderText("为什么想读、推荐人或阅读计划...")
+        form.addRow("备注：", self.notes_edit)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("保存")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(self._on_ok)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _load(self, item: Optional[WantToReadBook]) -> None:
+        if not item:
+            self.fmt_combo.setCurrentText("EPUB")
+            return
+        self.title_edit.setText(item.title)
+        self.author_edit.setText(item.author)
+        self.fmt_combo.setCurrentText(item.source_format or "EPUB")
+        self.path_edit.setText(item.book_path)
+        self.tags_edit.setText(item.tags)
+        self.notes_edit.setPlainText(item.notes)
+
+    def _pick_book(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择电子书", "", "电子书 (*.epub *.azw3 *.mobi *.pdf *.kfx *.fb2 *.txt);;所有文件 (*.*)"
+        )
+        if not path:
+            return
+        self.path_edit.setText(path)
+        title, author, fmt, meta_res = extract_book_meta_with_diagnostics(
+            Path(path), calibre_library_dir=self.calibre_library_dir
+        )
+        if not self.title_edit.text().strip():
+            self.title_edit.setText(title)
+        if not self.author_edit.text().strip() and author:
+            self.author_edit.setText(author)
+        if meta_res.is_hit:
+            if not self.tags_edit.text().strip() and meta_res.tags:
+                self.tags_edit.setText(meta_res.tags)
+            self._resolved_library_dir = meta_res.library_dir
+            self._resolved_book_id = str(meta_res.book_id or "")
+        elif meta_res.status == "library_error":
+            QMessageBox.warning(self, "书库只读诊断", meta_res.diagnostic)
+        if fmt:
+            self.fmt_combo.setCurrentText(fmt)
+
+    def _on_ok(self) -> None:
+        if not self.title_edit.text().strip():
+            QMessageBox.warning(self, "缺少书名", "请填写书名。")
+            return
+        self.accept()
+
+    def build_book(self) -> WantToReadBook:
+        return WantToReadBook(
+            id=self.item.id if self.item else None,
+            book_path=self.path_edit.text().strip(),
+            title=self.title_edit.text().strip(),
+            author=self.author_edit.text().strip(),
+            source_format=self.fmt_combo.currentText().strip(),
+            added_ts=self.item.added_ts if self.item else int(datetime.now().timestamp()),
+            tags=self.tags_edit.text().strip(),
+            notes=self.notes_edit.toPlainText().strip(),
+            library_dir=self._resolved_library_dir,
+            calibre_book_id=self._resolved_book_id,
         )
 
 
@@ -331,11 +442,12 @@ class SettingsDialog(QDialog):
 
 
 class LibraryBrowserDialog(QDialog):
-    """只读浏览并自由切换 Calibre 书库，选中库内书籍格式后直接拉起阅读并计时。"""
+    """只读浏览并自由切换 Calibre 书库，选中库内书籍格式后直接拉起阅读并计时或加入想读。"""
 
-    def __init__(self, cfg: ConfigStore, parent=None):
+    def __init__(self, cfg: ConfigStore, on_add_wishlist=None, parent=None):
         super().__init__(parent)
         self.cfg = cfg
+        self.on_add_wishlist = on_add_wishlist
         self.items: list[LibraryBookItem] = []
         self.selected_item: Optional[LibraryBookItem] = None
         self.selected_format: str = ""
@@ -394,12 +506,17 @@ class LibraryBrowserDialog(QDialog):
         self.fmt_combo.setMinimumWidth(120)
         bottom.addWidget(self.fmt_combo)
         bottom.addStretch()
+        self.btn_wishlist = QPushButton("+ 加入想读")
+        self.btn_wishlist.setEnabled(False)
+        self.btn_wishlist.setVisible(self.on_add_wishlist is not None)
+        self.btn_wishlist.clicked.connect(self._add_selected_to_wishlist)
         self.btn_open = QPushButton("启动阅读并计时")
         self.btn_open.setStyleSheet("background-color: #2D6A4F; color: white; font-weight: bold; padding: 6px 14px;")
         self.btn_open.setEnabled(False)
         self.btn_open.clicked.connect(self._accept_selected)
         btn_cancel = QPushButton("关闭")
         btn_cancel.clicked.connect(self.reject)
+        bottom.addWidget(self.btn_wishlist)
         bottom.addWidget(self.btn_open)
         bottom.addWidget(btn_cancel)
         layout.addLayout(bottom)
@@ -464,12 +581,41 @@ class LibraryBrowserDialog(QDialog):
     def _on_selection_changed(self) -> None:
         self.fmt_combo.clear()
         item = self._current_item()
-        if item is None or not item.formats:
+        if item is None:
+            self.btn_wishlist.setEnabled(False)
+            self.btn_open.setEnabled(False)
+            return
+        self.btn_wishlist.setEnabled(self.on_add_wishlist is not None)
+        if not item.formats:
             self.btn_open.setEnabled(False)
             return
         for fmt, path in item.formats:
             self.fmt_combo.addItem(fmt, str(path))
         self.btn_open.setEnabled(True)
+
+    def _add_selected_to_wishlist(self) -> None:
+        item = self._current_item()
+        if item is None or self.on_add_wishlist is None:
+            return
+        raw_path = self.fmt_combo.currentData()
+        fmt = self.fmt_combo.currentText() if raw_path else ""
+        book = WantToReadBook(
+            id=None,
+            book_path=str(raw_path) if raw_path else "",
+            title=item.title,
+            author=item.author,
+            source_format=fmt,
+            added_ts=int(datetime.now().timestamp()),
+            tags=item.tags,
+            notes="",
+            library_dir=item.library_dir,
+            calibre_book_id=str(item.book_id),
+        )
+        created = self.on_add_wishlist(book)
+        if created:
+            self._set_diag("ok", f"已加入想读清单：《{item.title}》")
+        else:
+            self._set_diag("ok", f"《{item.title}》已在想读清单中，已更新书籍信息。")
 
     def _accept_selected(self) -> None:
         item = self._current_item()

@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
 from core.config import APP_VERSION, ConfigStore
 from core.exporter import export_csv, export_markdown
 from core.feature_loader import load_features
-from core.models import SessionRecord, format_duration
+from core.models import SessionRecord, WantToReadBook, format_duration
 from core.store import ReadingStore
 from core.watcher import extract_book_meta_with_diagnostics
 from ui.calendar_widget import StatCard
@@ -79,7 +79,7 @@ class TrackerMainWindow(QMainWindow):
         kpi_row.setSpacing(10)
         self.card_total = StatCard("总阅读时长")
         self.card_month = StatCard("本月时长")
-        self.card_books = StatCard("累计书目 / 完结进度")
+        self.card_books = StatCard("累计书目 / 读完进度")
         self.card_streak = StatCard("连续阅读天数")
         for c in (self.card_total, self.card_month, self.card_books, self.card_streak):
             kpi_row.addWidget(c)
@@ -107,11 +107,16 @@ class TrackerMainWindow(QMainWindow):
         self.toolbar_row.addLayout(self.feature_btn_row)
         self.toolbar_row.addStretch()
 
+        self.btn_refresh_archive = QPushButton("刷新存档")
+        self.btn_refresh_archive.setShortcut("F5")
+        self.btn_refresh_archive.setToolTip("重新读取本地存档并刷新全部统计与列表 (F5)")
+        self.btn_refresh_archive.clicked.connect(self.refresh_archive)
         btn_export = QPushButton("导出报告")
         btn_export.clicked.connect(self.open_export_dialog)
         btn_settings = QPushButton("设置与系统集成")
         btn_settings.clicked.connect(self.open_settings)
 
+        self.toolbar_row.addWidget(self.btn_refresh_archive)
         self.toolbar_row.addWidget(btn_export)
         self.toolbar_row.addWidget(btn_settings)
         root.addLayout(self.toolbar_row)
@@ -140,7 +145,7 @@ class TrackerMainWindow(QMainWindow):
         self.card_month.set_data(format_duration(stats["month_sec"]), "当前自然月")
         self.card_books.set_data(
             f"{stats['book_count']} 本",
-            f"已完结 {stats['completed_count']} / 未完结 {stats['ongoing_count']}",
+            f"已读完 {stats['completed_count']} / 未读完 {stats['ongoing_count']}",
         )
         self.card_streak.set_data(f"{stats['current_streak']} 天", f"最长连续 {stats['longest_streak']} 天")
         for fn in self._refresh_hooks:
@@ -148,6 +153,18 @@ class TrackerMainWindow(QMainWindow):
                 fn()
             except Exception:
                 pass
+
+    def refresh_archive(self) -> None:
+        self.cfg.reload()
+        new_db = self.cfg.db_path()
+        if new_db != self.store.db_path:
+            self.store = ReadingStore(new_db)
+        self.refresh_all()
+        stats = self.store.summary_stats()
+        self.statusBar().showMessage(
+            f"已刷新存档（共 {stats['session_count']} 条记录，{stats['book_count']} 本书）",
+            3000,
+        )
 
     # ===== 通用动作 =====
     def add_manual_record(self) -> None:
@@ -164,8 +181,15 @@ class TrackerMainWindow(QMainWindow):
         if path:
             self.start_viewer_worker(Path(path))
 
+    def add_to_wishlist(self, book: WantToReadBook) -> bool:
+        _, created = self.store.add_want_to_read(book)
+        self.refresh_all()
+        msg = f"已加入想读清单：《{book.title}》" if created else f"《{book.title}》已在想读清单中，已更新信息"
+        self.statusBar().showMessage(msg, 3000)
+        return created
+
     def open_library_browser(self) -> None:
-        dlg = LibraryBrowserDialog(self.cfg, parent=self)
+        dlg = LibraryBrowserDialog(self.cfg, on_add_wishlist=self.add_to_wishlist, parent=self)
         if dlg.exec() == LibraryBrowserDialog.DialogCode.Accepted and dlg.selected_item and dlg.selected_path:
             item = dlg.selected_item
             self.start_viewer_worker(

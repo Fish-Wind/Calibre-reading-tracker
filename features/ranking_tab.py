@@ -26,7 +26,7 @@ from core.models import format_duration
 
 
 class RankingTabWidget(QWidget):
-    COLUMNS = ["排名", "书名", "作者", "完结标记", "累计时长", "阅读次数", "最近阅读"]
+    COLUMNS = ["排名", "书名", "作者", "读完标记", "累计时长", "阅读次数", "最近阅读"]
 
     def __init__(self, ctx):
         super().__init__()
@@ -42,11 +42,11 @@ class RankingTabWidget(QWidget):
         top = QHBoxLayout()
         top.addWidget(QLabel("筛选："))
         self.filter_combo = QComboBox()
-        self.filter_combo.addItems(["全部", "已完结", "未完结"])
+        self.filter_combo.addItems(["全部", "已读完", "未读完"])
         self.filter_combo.currentIndexChanged.connect(self.refresh)
         top.addWidget(self.filter_combo)
 
-        for label, status in [("标为【完结】", "完结"), ("标为【在读/未完结】", "在读"), ("标为【搁置】", "搁置")]:
+        for label, status in [("标为【读完】", "读完"), ("标为【在读】", "在读")]:
             btn = QPushButton(label)
             btn.clicked.connect(lambda _, st=status: self._set_selected_status(st))
             top.addWidget(btn)
@@ -73,7 +73,7 @@ class RankingTabWidget(QWidget):
         self.table.setRowCount(len(self.items))
         for row_idx, b in enumerate(self.items):
             badge = {1: "🥇 #1", 2: "🥈 #2", 3: "🥉 #3"}.get(b["rank"], f"#{b['rank']}")
-            comp = f"✅ 已完结（{b['status']}）" if b["is_completed"] else f"⏳ 未完结（{b['status']}）"
+            comp = "✅ 已读完" if b["is_completed"] else f"⏳ {b['status']}"
             vals = [badge, b["title"], b["author"], comp, format_duration(b["total_sec"]), f"{b['sessions']} 次", b["last_date"]]
             for col_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
@@ -93,11 +93,11 @@ class RankingTabWidget(QWidget):
         row = self.table.currentRow()
         if 0 <= row < len(self.items):
             b = self.items[row]
-            self.ctx.store.set_book_status(b["title"], "在读" if b["is_completed"] else "完结")
+            self.ctx.store.set_book_status(b["title"], "在读" if b["is_completed"] else "读完")
             self.ctx.refresh_all()
 
 
 def register_feature(ctx) -> None:
     widget = RankingTabWidget(ctx)
-    ctx.add_feature_tab(widget, "排行榜与完结标记")
+    ctx.add_feature_tab(widget, "排行榜与读完标记")
     ctx.on_refresh(widget.refresh)

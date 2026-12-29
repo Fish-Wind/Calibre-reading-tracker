@@ -16,8 +16,8 @@ from core.store import ReadingStore
 
 SAMPLE_BOOKS = [
     {"rank": 1, "title": "示例书籍 A", "author": "作者甲", "format": "EPUB", "status": "在读", "is_completed": False, "sessions": 4, "total_sec": 7200, "notes": "书架根据书本数量自动加列、加层；滚轮上下、Shift+滚轮左右或拖拽浏览。", "book_path": ""},
-    {"rank": 2, "title": "示例书籍 B", "author": "作者乙", "format": "EPUB", "status": "已完结", "is_completed": True, "sessions": 3, "total_sec": 5400, "notes": "点击书本抽拉并翻看封面、封底。", "book_path": ""},
-    {"rank": 3, "title": "示例书籍 C", "author": "作者丙", "format": "PDF", "status": "已完结", "is_completed": True, "sessions": 2, "total_sec": 3600, "notes": "双击书本查看三面封面拆解细节。", "book_path": ""},
+    {"rank": 2, "title": "示例书籍 B", "author": "作者乙", "format": "EPUB", "status": "读完", "is_completed": True, "sessions": 3, "total_sec": 5400, "notes": "点击书本抽拉并翻看封面、封底。", "book_path": ""},
+    {"rank": 3, "title": "示例书籍 C", "author": "作者丙", "format": "PDF", "status": "读完", "is_completed": True, "sessions": 2, "total_sec": 3600, "notes": "双击书本查看三面封面拆解细节。", "book_path": ""},
     {"rank": 4, "title": "示例书籍 D", "author": "作者丁", "format": "EPUB", "status": "在读", "is_completed": False, "sessions": 1, "total_sec": 1800, "notes": "记录真实阅读会话后自动替换示例数据。", "book_path": ""},
 ]
 

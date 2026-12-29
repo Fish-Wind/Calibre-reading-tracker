@@ -361,13 +361,13 @@
   // ===== Sidebar Ranking & Modal =====
   function renderRank() {
     const list = books.filter(b => currentFilter === "all" || (currentFilter === "done" ? b.is_completed : !b.is_completed));
-    document.getElementById("statCount").textContent = `完结 ${books.filter(b => b.is_completed).length} / ${books.length}`;
+    document.getElementById("statCount").textContent = `读完 ${books.filter(b => b.is_completed).length} / ${books.length}`;
     rankList.innerHTML = "";
     list.forEach((b, i) => {
       const el = document.createElement("div");
       el.className = "rank-item";
       const rc = i === 0 ? "r1" : (i === 1 ? "r2" : (i === 2 ? "r3" : ""));
-      el.innerHTML = `<div class="medal ${rc}">${i + 1}</div><div class="rank-info"><div class="rank-name">${escapeHtml(b.title)}</div><div class="rank-sub">${escapeHtml(b.author)} · ${escapeHtml(b.duration_text)} · ${b.sessions}次</div></div><button class="rank-toggle ${b.is_completed ? "done" : "todo"}">${b.is_completed ? "已完结" : "未完结"}</button>`;
+      el.innerHTML = `<div class="medal ${rc}">${i + 1}</div><div class="rank-info"><div class="rank-name">${escapeHtml(b.title)}</div><div class="rank-sub">${escapeHtml(b.author)} · ${escapeHtml(b.duration_text)} · ${b.sessions}次</div></div><button class="rank-toggle ${b.is_completed ? "done" : "todo"}">${b.is_completed ? "已读完" : "未读完"}</button>`;
       el.querySelector(".rank-toggle").onclick = ev => {
         ev.stopPropagation();
         b.is_completed = !b.is_completed;
@@ -390,7 +390,7 @@
   function openModal(b) {
     selectedBook = b;
     document.getElementById("mTitle").textContent = b.title + (b.subtitle ? `：${b.subtitle}` : "");
-    document.getElementById("mMeta").textContent = `${b.author} · ${b.format} · ${b.duration_text}（${b.sessions}次） · ${b.is_completed ? "已完结" : "未完结"}`;
+    document.getElementById("mMeta").textContent = `${b.author} · ${b.format} · ${b.duration_text}（${b.sessions}次） · ${b.is_completed ? "已读完" : "未读完"}`;
     document.getElementById("mFrontImg").src = b.front_uri || "";
     document.getElementById("mSpineImg").src = b.spine_uri || "";
     document.getElementById("mBackImg").src = b.back_uri || "";
@@ -402,7 +402,7 @@
       b.warnings && b.warnings.length ? `清洗提示：${b.warnings.join(" / ")}` : "",
     ].filter(Boolean).join(" · ");
     document.getElementById("mExtra").textContent = metaExtra;
-    document.getElementById("mToggleDone").textContent = b.is_completed ? "标为未完结" : "标为已完结";
+    document.getElementById("mToggleDone").textContent = b.is_completed ? "标为未读完" : "标为已读完";
     document.getElementById("modalMask").classList.add("show");
   }
 
